@@ -78,6 +78,10 @@ def run_workbench_server(
     samples = sample_queries or []
     thumb_cache: dict[int, bytes] = {}
 
+    def _new_upload_dir() -> Path:
+        # Page counts can repeat after deletion or during concurrent uploads.
+        return Path(tempfile.mkdtemp(dir=upload_dir))
+
     def _build_thumb(img_path: Path, max_width: int = 440) -> bytes:
         with Image.open(img_path) as img:
             rgb = img.convert("RGB")
@@ -213,7 +217,9 @@ def run_workbench_server(
                     content_type = mime or "image/png"
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", content_type)
-                self.send_header("Cache-Control", "public, max-age=3600")
+                # Deleted upload IDs can be reused for a different page.
+                cache_control = "no-store" if match.source == "uploaded" else "public, max-age=3600"
+                self.send_header("Cache-Control", cache_control)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -407,8 +413,7 @@ def run_workbench_server(
                     suf = fp.suffix.lower()
                     if suf != PDF_EXTENSION and suf not in OFFICE_EXTENSIONS:
                         raise ValueError("Only PDF / PPTX / DOCX sample files can be auto-imported into the deck.")
-                    doc_dir = upload_dir / f"preset_{len(rag.pages) + 1:02d}_{fp.stem}"
-                    doc_dir.mkdir(parents=True, exist_ok=True)
+                    doc_dir = _new_upload_dir()
                     page_images = rasterize_document(fp, doc_dir / "rendered", dpi=150)
                     if not page_images:
                         raise ValueError(f"No pages rendered from {fname}.")
@@ -479,8 +484,7 @@ def run_workbench_server(
 
                     added_records = []
                     if suf == PDF_EXTENSION or suf in OFFICE_EXTENSIONS:
-                        doc_dir = upload_dir / f"doc_{len(rag.pages) + 1:02d}_{safe_stem}"
-                        doc_dir.mkdir(parents=True, exist_ok=True)
+                        doc_dir = _new_upload_dir()
                         raw_doc = doc_dir / f"{safe_stem}{suf}"
                         raw_doc.write_bytes(blob)
                         page_images = rasterize_document(raw_doc, doc_dir / "rendered", dpi=150)
@@ -507,7 +511,7 @@ def run_workbench_server(
                                 added_records.append(rec)
                     else:
                         rgb = _decode_data_url_image(data_url, raw_name, max_bytes=50 * 1024 * 1024)
-                        target = upload_dir / f"{len(rag.pages) + 1:02d}_{safe_stem}.png"
+                        target = _new_upload_dir() / f"{safe_stem}.png"
                         rgb.save(target, format="PNG", optimize=True)
                         with infer_lock:
                             rec = rag.add_page_image(

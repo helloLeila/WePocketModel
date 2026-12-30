@@ -263,6 +263,21 @@ class AirGapDocRAGTests(unittest.TestCase):
             self.assertEqual(del_one["removed_pages"], [12])
             del_all = post_json("/api/delete-page", {"clear_uploaded": True})
             self.assertEqual(del_all["total_pages"], 11)
+
+            # Deleting an earlier page must not free the surviving upload's file.
+            first = post_json("/api/upload", {"filename": "first.png", "data_url": data_url})
+            kept = post_json("/api/upload", {"filename": "slide.png", "data_url": data_url})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{kept['url']}", timeout=5) as r:
+                original = r.read()
+            post_json("/api/delete-page", {"page": first["page"]})
+            other = (self.docs_dir / "zh_02_network_topology.png").read_bytes()
+            other_url = "data:image/png;base64," + base64.b64encode(other).decode("ascii")
+            new = post_json("/api/upload", {"filename": "slide.png", "data_url": other_url})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{kept['url']}", timeout=5) as r:
+                self.assertEqual(r.read(), original)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{new['url']}", timeout=5) as r:
+                self.assertNotEqual(r.read(), original)
+                self.assertEqual(r.headers["Cache-Control"], "no-store")
         finally:
             holder["server"].shutdown()
             thread.join(timeout=3)
